@@ -50,6 +50,7 @@ The built-in updater queries the upstream NagramX repository, so its update prom
 
 - **App name and strings** - app name, menu items and other strings containing "Nagram" renamed to look like stock Telegram
 - **Icons** - launcher and notification icons replaced with stock Telegram
+- **Camera placeholder** - replaced with a plain one in the chat send preview
 
 <video src="https://github.com/user-attachments/assets/8e211999-3609-4c1c-8425-4269e96f4006" controls preload="none" width="240"></video>
 

@@ -10,13 +10,16 @@ from patch_utils import (
     patch_application_attrs,
     patch_smali,
     patch_xml_string,
+    replace_resource_file,
     smali_escape,
     verify_smali_contains,
     verify_xml_contains,
     xml_escape_text,
+    log_warn,
 )
 
 _BRAND_NAME = "Nagram X"
+_OVERLAY_DIR = Path(__file__).parent / "overlay"
 
 
 def _strip_nagram_branding(text: str, app_name: str) -> str:
@@ -104,6 +107,24 @@ def patch_icons(work_dir: Path) -> bool:
     return all(results)
 
 
+def patch_overlay(work_dir: Path) -> bool:
+    """Overwrite decompiled resources with the bundled replacements."""
+    print("🖼️  Overlay resources replacements")
+    results = [
+        replace_resource_file(
+            work_dir / src.relative_to(_OVERLAY_DIR),
+            src,
+            str(src.relative_to(_OVERLAY_DIR)),
+        )
+        for src in sorted(_OVERLAY_DIR.rglob("*"))
+        if src.is_file()
+    ]
+    if not results:
+        log_warn("overlay directory is empty")
+        return False
+    return all(results)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work_dir", type=Path, help="apktool output directory")
@@ -111,7 +132,11 @@ def main() -> None:
     args = parser.parse_args()
 
     if not all(
-        [patch_app_name(args.work_dir, args.app_name), patch_icons(args.work_dir)]
+        [
+            patch_app_name(args.work_dir, args.app_name),
+            patch_icons(args.work_dir),
+            patch_overlay(args.work_dir),
+        ]
     ):
         sys.exit(
             "❌ One or more patches did not match - APK may be an unexpected version"

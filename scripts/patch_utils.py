@@ -254,6 +254,19 @@ def patch_smali(
     )
 
 
+def replace_resource_file(dst: Path, src: Path, desc: str) -> bool:
+    """Overwrite a decompiled resource file with a bundled replacement."""
+    if not dst.exists():
+        log_warn(f"{desc} - target missing (upstream may have renamed/moved it)")
+        return False
+    if dst.read_bytes() == src.read_bytes():
+        log_ok(f"{desc} - already applied")
+        return True
+    shutil.copyfile(src, dst)
+    log_ok(f"{desc} - replaced")
+    return True
+
+
 def patch_xml_string(res_dir: Path, name: str, transform: Callable[[str], str]) -> bool:
     """Transform the text of a named string resource in every locale.
 
