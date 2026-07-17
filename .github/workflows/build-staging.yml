@@ -128,29 +128,36 @@ jobs:
           gh run download "$RUN_ID" --repo "$UPSTREAM_REPO" --name "$ARTIFACT_NAME" --dir upstream
           ls -R upstream
 
-      - name: Parse build metadata
-        id: meta
+      - name: Stage APK(s)
         run: |
           set -euo pipefail
-          # Compose from the two clean JSON fields (not the messy outputFile name).
-          # versionName carries the commit hash for staging ("12.7.3-edc0fe2") and
-          # nothing for stable ("12.7.3"); the hash is what makes it a pre-release.
-          META=$(find upstream -name output-metadata.json | head -n1)
-          VERSION_NAME=$(jq -r '.elements[0].versionName' "$META")  # 12.7.3-edc0fe2
-          VERSION_CODE=$(jq -r '.elements[0].versionCode' "$META")  # 1251
+          mkdir -p input
+          find upstream -name '*.apk' -exec cp {} input/ \;
+          ls -la input
+          test -n "$(ls -A input)" || { echo "::error::No APK in artifact"; exit 1; }
 
-          BASE_VERSION="${VERSION_NAME%%-*}"                        # 12.7.3
-          if [ "$VERSION_NAME" = "$BASE_VERSION" ]; then
-            # No commit hash -> stable build (same format as build.yml releases).
-            TAG="$VERSION_CODE"                                     # 1250
-            TITLE="${BASE_VERSION}.${VERSION_CODE}"                 # 12.7.3.1250
-            PRERELEASE="false"
-          else
-            HASH="${VERSION_NAME#*-}"                               # edc0fe2
-            TAG="${VERSION_CODE}-${HASH}"                           # 1251-edc0fe2
-            TITLE="${BASE_VERSION}.${VERSION_CODE}-${HASH}"         # 12.7.3.1251-edc0fe2
-            PRERELEASE="true"
-          fi
+      - name: Parse build metadata
+        id: meta
+        env:
+          SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(input/*.apk)
+          base=$(basename "${apks[0]}")
+          [[ $base =~ ^NagramX-v([^-()]+)-([0-9a-f]{7})\(([0-9]+)\)-.+\.apk$ ]] || {
+            echo "::error::Unexpected upstream APK name: $base"
+            exit 1
+          }
+
+          VERSION_NAME="${BASH_REMATCH[1]}"                          # 12.9.0
+          HASH="${BASH_REMATCH[2]}"                                  # 80c6040
+          VERSION_CODE="${BASH_REMATCH[3]}"                          # 1255
+          [ "$HASH" = "$SHORT_SHA" ] || { echo "::error::APK hash does not match upstream run"; exit 1; }
+
+          TAG="${VERSION_CODE}-${HASH}"                              # 1255-80c6040
+          TITLE="${VERSION_NAME}.${VERSION_CODE}-${HASH}"            # 12.9.0.1255-80c6040
+          PRERELEASE=true
 
           {
             echo "tag=$TAG"
@@ -158,15 +165,6 @@ jobs:
             echo "prerelease=$PRERELEASE"
           } >> "$GITHUB_OUTPUT"
           echo "🔖 tag=$TAG title=$TITLE prerelease=$PRERELEASE"
-
-      - name: Stage APK(s)
-        run: |
-          set -euo pipefail
-          # Only the real APK — ignore baselineProfiles/*.dm and metadata json.
-          mkdir -p input
-          find upstream -name '*.apk' -not -path '*/baselineProfiles/*' -exec cp {} input/ \;
-          ls -la input
-          test -n "$(ls -A input)" || { echo "::error::No APK in artifact"; exit 1; }
 
       - name: Compose release notes
         env:
