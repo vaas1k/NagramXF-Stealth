@@ -127,6 +127,7 @@ runs:
         NOTES_FILE: ${{ inputs.notes-file }}
         PRERELEASE: ${{ inputs.prerelease }}
         REPO: ${{ github.repository }}
+        TARGET_SHA: ${{ github.sha }}
       run: |
         set -euo pipefail
 
@@ -141,8 +142,37 @@ runs:
           PRERELEASE_FLAG="--prerelease"
         fi
 
+        # Annotated tags carry their own date, so releases do not inherit an old commit date.
+        if TAG_REF=$(gh api "repos/$REPO/git/ref/tags/$RELEASE_TAG" 2>/dev/null); then
+          TAG_OBJECT_TYPE=$(jq -r '.object.type' <<<"$TAG_REF")
+          TAG_OBJECT_SHA=$(jq -r '.object.sha' <<<"$TAG_REF")
+          [ "$TAG_OBJECT_TYPE" = "tag" ] || {
+            echo "::error::Tag $RELEASE_TAG already exists but is not annotated"
+            exit 1
+          }
+          TAG_TARGET_SHA=$(gh api "repos/$REPO/git/tags/$TAG_OBJECT_SHA" --jq '.object.sha')
+          [ "$TAG_TARGET_SHA" = "$TARGET_SHA" ] || {
+            echo "::error::Tag $RELEASE_TAG points to $TAG_TARGET_SHA, expected $TARGET_SHA"
+            exit 1
+          }
+          echo "Reusing annotated tag $RELEASE_TAG"
+        else
+          TAG_OBJECT_SHA=$(gh api --method POST "repos/$REPO/git/tags" \
+            -f tag="$RELEASE_TAG" \
+            -f message="$TITLE" \
+            -f object="$TARGET_SHA" \
+            -f type=commit \
+            --jq '.sha')
+          gh api --method POST "repos/$REPO/git/refs" \
+            -f ref="refs/tags/$RELEASE_TAG" \
+            -f sha="$TAG_OBJECT_SHA" \
+            --silent
+          echo "Created annotated tag $RELEASE_TAG"
+        fi
+
         gh release create "$RELEASE_TAG" \
           --repo "$REPO" \
+          --verify-tag \
           --title "$TITLE" \
           --notes-file "$NOTES_FILE" \
           $PRERELEASE_FLAG \
