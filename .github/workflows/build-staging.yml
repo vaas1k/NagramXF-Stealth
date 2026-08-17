@@ -2,11 +2,9 @@ name: Build NagramX-Stealth (staging/test)
 
 # Patches the author's *test* builds and publishes them as GitHub Pre-releases.
 #
-# Staging builds never reach GitHub Releases — they exist only as a CI artifact
-# (plus a Telegram post). We pull straight from the upstream Actions artifact: it
-# ships the untouched APK + output-metadata.json (exact versionName/versionCode)
-# and can be filtered deterministically. We take the most-recent run matching:
-# workflow=staging.yml, branch=dev, conclusion=success, artifact="Staging" (live).
+# Staging builds never reach GitHub Releases — they exist only as CI artifacts
+# (plus a Telegram post). We pull the untouched APKs straight from the most-recent
+# successful staging.yml run on the dev branch that still has live artifacts.
 
 on:
   workflow_dispatch:
@@ -32,7 +30,6 @@ env:
   UPSTREAM_REPO: "risin42/NagramX"
   UPSTREAM_WORKFLOW: "staging.yml"
   UPSTREAM_BRANCH: "dev"
-  ARTIFACT_NAME: "Staging"
   APP_NAME: "Telegram"
   GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
 
@@ -66,7 +63,7 @@ jobs:
           RUN_ID=""
           for id in $CANDIDATES; do
             if gh api "repos/$UPSTREAM_REPO/actions/runs/$id/artifacts" \
-                 --jq ".artifacts[] | select(.name==\"$ARTIFACT_NAME\" and .expired==false) | .id" \
+                 --jq '.artifacts[] | select(.expired==false) | .id' \
                  | grep -q .; then
               RUN_ID="$id"
               break
@@ -74,7 +71,7 @@ jobs:
           done
 
           if [ -z "$RUN_ID" ]; then
-            echo "::error::No successful '$UPSTREAM_WORKFLOW' run on '$UPSTREAM_BRANCH' with a live '$ARTIFACT_NAME' artifact."
+            echo "::error::No successful '$UPSTREAM_WORKFLOW' run on '$UPSTREAM_BRANCH' with live artifacts."
             exit 1
           fi
 
@@ -119,13 +116,13 @@ jobs:
       - name: Checkout this repo
         uses: actions/checkout@v6
 
-      - name: Download upstream staging artifact
+      - name: Download upstream staging artifacts
         env:
           RUN_ID: ${{ needs.resolve.outputs.run_id }}
         run: |
           set -euo pipefail
-          echo "📥 Downloading '$ARTIFACT_NAME' from $UPSTREAM_REPO run $RUN_ID"
-          gh run download "$RUN_ID" --repo "$UPSTREAM_REPO" --name "$ARTIFACT_NAME" --dir upstream
+          echo "📥 Downloading artifacts from $UPSTREAM_REPO run $RUN_ID"
+          gh run download "$RUN_ID" --repo "$UPSTREAM_REPO" --dir upstream
           ls -R upstream
 
       - name: Stage APK(s)
@@ -134,7 +131,7 @@ jobs:
           mkdir -p input
           find upstream -name '*.apk' -exec cp {} input/ \;
           ls -la input
-          test -n "$(ls -A input)" || { echo "::error::No APK in artifact"; exit 1; }
+          test -n "$(ls -A input)" || { echo "::error::No APK in downloaded artifacts"; exit 1; }
 
       - name: Parse build metadata
         id: meta
