@@ -4,6 +4,9 @@
 
 # NagramX-Stealth
 
+> [!IMPORTANT]
+> NagramX-Stealth is archived and no longer maintained following the archival of the upstream [NagramX](https://github.com/risin42/NagramX) project. No further builds, updates, bug fixes, or support will be provided. Existing releases and source code will remain available for reference. See the [official announcement](https://t.me/NagramX/433).
+
 [NagramX](https://github.com/risin42/NagramX) that looks and feels like stock Telegram. Builds automatically on every upstream release.
 
 ## Installation and updates
