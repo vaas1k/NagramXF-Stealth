@@ -1,4 +1,4 @@
-name: "Patch & release NagramX APKs"
+name: "Patch & release NagramXF APKs"
 description: >
   Shared logic for both the release and staging pipelines: takes a directory of
   upstream APKs, decompiles → patches (scripts/patch_apk.py) → recompiles →

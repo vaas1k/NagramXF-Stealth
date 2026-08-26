@@ -1,10 +1,10 @@
-name: Build NagramX-Stealth
+name: Build NagramXF-Stealth
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "NagramX release tag (leave empty for latest)"
+        description: "NagramXF release tag (leave empty for latest)"
         required: false
         default: ""
   schedule:
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  UPSTREAM_REPO: "risin42/NagramX"
+  UPSTREAM_REPO: "Keeperorowner/NagramXF"
   APP_NAME: "Telegram"
 
 jobs:
@@ -31,6 +31,7 @@ jobs:
     outputs:
       skip: ${{ steps.check.outputs.skip }}
       tag: ${{ steps.resolve.outputs.tag }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
       upstream_name: ${{ steps.resolve.outputs.upstream_name }}
       upstream_body: ${{ steps.resolve.outputs.upstream_body }}
     steps:
@@ -50,9 +51,15 @@ jobs:
           echo "🏷️ Target release: $TAG"
 
           RELEASE=$(gh release view "$TAG" --repo "$UPSTREAM_REPO" --json name,body)
+          RELEASE_TAG=$(echo "$RELEASE" | jq -r '.name // ""')
+          [[ $RELEASE_TAG =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Unexpected upstream release name: $RELEASE_TAG"
+            exit 1
+          }
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           {
             echo 'upstream_name<<NAME_EOF'
-            echo "$RELEASE" | jq -r '.name // ""'
+            echo "$RELEASE_TAG"
             echo 'NAME_EOF'
             echo 'upstream_body<<BODY_EOF'
             echo "$RELEASE" | jq -r '.body // ""'
@@ -64,10 +71,10 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.resolve.outputs.tag }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
         run: |
-          if gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | grep -qE "^${TAG}(-[0-9]+)?$"; then
-            echo "⏭️ Release for $TAG already exists, skipping"
+          if gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | grep -qxF "$RELEASE_TAG"; then
+            echo "⏭️ Release $RELEASE_TAG already exists, skipping"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -112,7 +119,7 @@ jobs:
         with:
           apk-dir: input
           app-name: ${{ env.APP_NAME }}
-          tag: ${{ needs.resolve.outputs.tag }}
+          tag: ${{ needs.resolve.outputs.release_tag }}
           title: ${{ steps.notes.outputs.title }}
           notes-file: /tmp/release-notes.md
           prerelease: "false"

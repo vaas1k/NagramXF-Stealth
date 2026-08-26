@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch a decompiled NagramX APK to look like stock Telegram."""
+"""Patch a decompiled NagramXF APK to look like stock Telegram."""
 
 import argparse
 import sys
@@ -18,13 +18,13 @@ from patch_utils import (
     log_warn,
 )
 
-_BRAND_NAME = "Nagram X"
+_BRAND_NAME = "Nagram XF"
 _OVERLAY_DIR = Path(__file__).parent / "overlay"
 
 
 def _strip_nagram_branding(text: str, app_name: str) -> str:
     """Remove Nagram-specific prefixes/suffixes and replace brand names with app_name."""
-    value = text.replace(_BRAND_NAME, app_name)
+    value = text.replace(_BRAND_NAME, app_name).replace("Nagram X", app_name)
     value = value.replace("ناگرام", app_name)
     value = value.removeprefix("N-")
     value = value.removesuffix(" N")
@@ -65,7 +65,7 @@ def patch_icons(work_dir: Path) -> bool:
     results = [
         patch_application_attrs(
             manifest_path,
-            r"@mipmap/ic_launcher_nagram_blue(_round)?",
+            r"@mipmap/ic_launcher_nagram_dark_blue(_round)?",
             r"@mipmap/ic_launcher_dr\1",
             "Application icons",
         ),
@@ -75,7 +75,7 @@ def patch_icons(work_dir: Path) -> bool:
             r"@mipmap/ic_launcher_dr",
             "Application icon",
         ),
-        patch_activity_alias_enabled(manifest_path, "BlueIcon", False),
+        patch_activity_alias_enabled(manifest_path, "DarkBlueIcon", False),
         patch_activity_alias_enabled(manifest_path, "TelegramIcon", True),
     ]
     results += [
@@ -99,7 +99,7 @@ def patch_icons(work_dir: Path) -> bool:
         patch_smali(
             work_dir,
             "**/LauncherIconController.smali",
-            r"LauncherIconController\$LauncherIcon;->BLUE:",
+            r"LauncherIconController\$LauncherIcon;->DARKBLUE:",
             "LauncherIconController$LauncherIcon;->TELEGRAM:",
             "LauncherIconController default",
         ),
