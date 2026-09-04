@@ -28,8 +28,8 @@ concurrency:
 
 env:
   UPSTREAM_REPO: "Keeperorowner/NagramXF"
-  UPSTREAM_WORKFLOW: "canary.yml"
-  UPSTREAM_BRANCH: "canary"
+  UPSTREAM_WORKFLOW: "staging.yml"
+  UPSTREAM_BRANCH: "dev"
   UPSTREAM_APK_PREFIX: "NagramXF"
   APP_NAME: "Telegram"
   GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
