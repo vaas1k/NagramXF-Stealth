@@ -2,127 +2,129 @@
 """Patch a decompiled NagramXF APK to look like stock Telegram."""
 
 import argparse
+import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from patch_utils import (
-    patch_activity_alias_enabled,
-    patch_application_attrs,
-    patch_smali,
-    patch_xml_string,
-    replace_resource_file,
+    NotApplicable,
+    Patch,
+    PatchState,
+    ResourcePatch,
+    SmaliLiteralPatch,
+    SmaliRegexPatch,
+    XmlStringPatch,
     smali_escape,
-    verify_smali_contains,
-    verify_xml_contains,
-    xml_escape_text,
-    log_warn,
 )
 
-_BRAND_NAME = "Nagram XF"
 _OVERLAY_DIR = Path(__file__).parent / "overlay"
 
 
-def _strip_nagram_branding(text: str, app_name: str) -> str:
-    """Remove Nagram-specific prefixes/suffixes and replace brand names with app_name."""
-    value = text.replace(_BRAND_NAME, app_name).replace("Nagram X", app_name)
-    value = value.replace("ناگرام", app_name)
-    value = value.removeprefix("N-")
-    value = value.removesuffix(" N")
-    value = value.removesuffix("-N")
-    return value
+def _apply(patches: list[Patch]) -> list[Patch]:
+    for patch in patches:
+        patch.apply()
+    return patches
 
 
-def patch_app_name(work_dir: Path, app_name: str) -> bool:
-    """Rename every visible NagramX/Nagram string to the chosen app name."""
-    print(f"📝 App name → '{app_name}'")
-    res_dir = work_dir / "res"
-    xml_name = xml_escape_text(app_name)
+def _branding_transform(app_name: str) -> Callable[[str], str]:
+    names = {app_name, "Nagram XF", "Nagram X", "ناگرام"}
+    pattern = re.compile(
+        "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+        + r"|(?P<marker>^N-| N$|-N$)"
+    )
+    # Protect the desired name from repeated replacements and branding markers.
+    return lambda text: pattern.sub(
+        lambda m: "" if m.group("marker") else app_name, text
+    )
+
+
+def patch_app_name(work_dir: Path, app_name: str) -> list[Patch]:
+    print("📝 App name")
+    res = work_dir / "res"
+    strip_branding = _branding_transform(app_name)
     smali_name = smali_escape(app_name)
-
-    results = [
-        patch_xml_string(res_dir, tag, lambda _: xml_name)
-        for tag in ("NagramX", "AppName", "Nagram", "NekoX")
-    ]
-    results += [
-        patch_xml_string(res_dir, tag, lambda t: _strip_nagram_branding(t, xml_name))
-        for tag in ("CustomTitleHint", "NekoSettings")
-    ]
-    results += [
-        patch_smali(work_dir, glob, old, old.replace(_BRAND_NAME, smali_name), desc)
-        for glob, old, desc in (
-            ("**/nagram/NaConfig.smali", f'"{_BRAND_NAME}"', "NaConfig default"),
-            ("**/utils/AndroidUtil.smali", f'"{_BRAND_NAME} v"', "Version string"),
-        )
-    ]
-    return all(results)
-
-
-def patch_icons(work_dir: Path) -> bool:
-    """Replace the launcher, notification, and default icons with stock Telegram."""
-    print("🎨 Icons → stock Telegram")
-    manifest_path = work_dir / "AndroidManifest.xml"
-
-    results = [
-        patch_application_attrs(
-            manifest_path,
-            r"@mipmap/ic_launcher_nagram_dark_blue(_round)?",
-            r"@mipmap/ic_launcher_dr\1",
-            "Application icons",
+    patches: list[Patch] = [
+        XmlStringPatch("NagramX string", res, "NagramX", app_name),
+        XmlStringPatch("AppName string", res, "AppName", app_name),
+        XmlStringPatch("Nagram string", res, "Nagram", app_name, required=False),
+        XmlStringPatch("NekoX string", res, "NekoX", app_name, required=False),
+        XmlStringPatch(
+            "CustomTitleHint", res, "CustomTitleHint", strip_branding, required=False
         ),
-        verify_xml_contains(
-            [manifest_path],
-            "application",
-            r"@mipmap/ic_launcher_dr",
-            "Application icon",
+        XmlStringPatch(
+            "NekoSettings", res, "NekoSettings", strip_branding, required=False
         ),
-        patch_activity_alias_enabled(manifest_path, "DarkBlueIcon", False),
-        patch_activity_alias_enabled(manifest_path, "TelegramIcon", True),
-    ]
-    results += [
-        patch_smali(
+        SmaliRegexPatch(
+            "NaConfig default",
             work_dir,
-            f"**/messenger/{service}.smali",
-            r"->(?:nagramx|nagram|neko)_notification:I",
-            "->notification:I",
-            service,
-        )
-        for service in ("NotificationsService", "NotificationsController")
+            "**/nagram/NaConfig.smali",
+            rf'"CustomTitle"[^"]*"(?P<value>Nagram XF?|{re.escape(smali_name)})"',
+            smali_name,
+            required=False,
+        ),
+        SmaliRegexPatch(
+            "Version string",
+            work_dir,
+            "**/utils/AndroidUtil.smali",
+            rf'"(?P<value>Nagram XF?|{re.escape(smali_name)}) v"',
+            smali_name,
+            required=False,
+        ),
     ]
-    # Make sure the stock Telegram icon entry still exists before the next edit points at it.
-    results += [
-        verify_smali_contains(
+    return _apply(patches)
+
+
+def patch_dns_resolver_label(work_dir: Path) -> list[Patch]:
+    print("🌐 Built-in DNS resolver label")
+    patches: list[Patch] = [
+        SmaliRegexPatch(
+            "Built-in DNS resolver label",
+            work_dir,
+            "**/settings/NekoGeneralSettingsActivity.smali",
+            r"R\$string;->(?P<value>NagramX|Default):I",
+            "Default",
+            requires=(r"\bDefault:I\b",),
+            requirements_glob="**/messenger/R$string.smali",
+            required=False,
+        )
+    ]
+    return _apply(patches)
+
+
+def patch_icon_previews(work_dir: Path) -> list[Patch]:
+    print("🎨 Icon previews")
+    patches: list[Patch] = [
+        SmaliLiteralPatch(
+            "Icon previews",
             work_dir,
             "**/LauncherIconController$LauncherIcon.smali",
-            r"enum TELEGRAM:",
-            "LauncherIconController.LauncherIcon.TELEGRAM",
-        ),
-        patch_smali(
-            work_dir,
-            "**/LauncherIconController.smali",
-            r"LauncherIconController\$LauncherIcon;->DARKBLUE:",
-            "LauncherIconController$LauncherIcon;->TELEGRAM:",
-            "LauncherIconController default",
-        ),
+            {
+                "R$color;->nagram_block_round_background:I": "R$drawable;->icon_background:I",
+                "R$color;->nagram_dark_blue_background:I": "R$drawable;->icon_background:I",
+                "R$drawable;->ic_launcher_nagram_blue_foreground:I": "R$mipmap;->icon_foreground:I",
+                "R$drawable;->ic_launcher_nagram_dark_blue_foreground:I": "R$mipmap;->icon_foreground:I",
+            },
+            required=False,
+        )
     ]
-    return all(results)
+    return _apply(patches)
 
 
-def patch_overlay(work_dir: Path) -> bool:
-    """Overwrite decompiled resources with the bundled replacements."""
-    print("🖼️  Overlay resources replacements")
-    results = [
-        replace_resource_file(
+def patch_overlay(work_dir: Path) -> list[Patch]:
+    print("🖼️  Overlay resource replacements")
+    patches: list[Patch] = [
+        ResourcePatch(
+            str(src.relative_to(_OVERLAY_DIR)),
             work_dir / src.relative_to(_OVERLAY_DIR),
             src,
-            str(src.relative_to(_OVERLAY_DIR)),
         )
         for src in sorted(_OVERLAY_DIR.rglob("*"))
         if src.is_file()
     ]
-    if not results:
-        log_warn("overlay directory is empty")
-        return False
-    return all(results)
+    if not patches:
+        raise ValueError("bundled overlay directory is missing or empty")
+    return _apply(patches)
 
 
 def main() -> None:
@@ -130,18 +132,32 @@ def main() -> None:
     parser.add_argument("work_dir", type=Path, help="apktool output directory")
     parser.add_argument("app_name", help="replacement app name")
     args = parser.parse_args()
-
-    if not all(
-        [
-            patch_app_name(args.work_dir, args.app_name),
-            patch_icons(args.work_dir),
-            patch_overlay(args.work_dir),
-        ]
-    ):
-        sys.exit(
-            "❌ One or more patches did not match - APK may be an unexpected version"
+    if not (args.work_dir / "apktool.yml").is_file():
+        parser.error(
+            "work_dir must be an apktool output directory containing apktool.yml"
         )
-    print("✅ All patches applied")
+    if not args.app_name.strip() or any(
+        ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF or ord(c) in (0xFFFE, 0xFFFF)
+        for c in args.app_name
+    ):
+        parser.error(
+            "app_name must be nonempty and contain no control or invalid XML characters"
+        )
+    try:
+        patches = patch_app_name(args.work_dir, args.app_name)
+        patches += patch_dns_resolver_label(args.work_dir)
+        patches += patch_icon_previews(args.work_dir)
+        patches += patch_overlay(args.work_dir)
+    except NotApplicable as exc:
+        sys.exit(f"❌ Required patch unavailable: {exc}")
+    skipped = [patch for patch in patches if patch.status is PatchState.SKIPPED]
+    if skipped:
+        print(
+            f"⚠️ Patches completed with {len(skipped)} optional skip(s): "
+            + ", ".join(patch.name for patch in skipped)
+        )
+    else:
+        print("✅ All patches applied.")
 
 
 if __name__ == "__main__":

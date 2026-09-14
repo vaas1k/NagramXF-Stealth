@@ -1,314 +1,289 @@
-"""Helpers for patching decompiled files by editing matched spans in place.
-
-There is deliberately no XML or smali parser here. A parser rewrites a whole
-file when it saves, whereas this project is meant to stay auditable through
-small, easy-to-read diffs, so each edit touches only the bytes it has to.
-"""
+"""Small, validated patches that preserve unrelated XML and smali formatting."""
 
 import re
-import shutil
-from collections import defaultdict
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from itertools import pairwise
+import xml.etree.ElementTree as ET
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
-from xml.sax.saxutils import escape as xml_escape_text  # noqa: F401 (re-export)
+from xml.sax.saxutils import escape
 
 
-def log_ok(msg: str) -> None:
-    print(f"  ✅ {msg}")
+class NotApplicable(Exception):
+    """An expected target is missing or has an unsupported layout."""
 
 
-def log_warn(msg: str) -> None:
-    print(f"  ⚠️ {msg}")
-
-
-def log_change(desc: str, old: str, new: str) -> None:
-    inline = f"{desc}: {old} → {new}"
-    if "\n" in old or "\n" in new or len(inline) > shutil.get_terminal_size().columns:
-        log_ok(desc)
-    else:
-        log_ok(inline)
-
-
-_SMALI_ESCAPES = str.maketrans({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"})
-
-
-def smali_escape(s: str) -> str:
-    """Escape a value for a smali string literal."""
-    return s.translate(_SMALI_ESCAPES)
+class PatchState(Enum):
+    PENDING = "pending"
+    APPLIED = "applied"
+    UNAVAILABLE = "unavailable"
+    SKIPPED = "skipped"
+    FAILED = "failed"
 
 
 @dataclass
-class Match:
-    """A regex hit inside a file. `text` is the matched substring."""
-
+class Change:
     path: Path
-    start: int
-    end: int
-    text: str
+    before: bytes
+    after: bytes
 
 
-def find_in_files(
-    paths: Iterable[Path], pattern: re.Pattern[str], *, group: int = 0
-) -> list[Match]:
-    """Search several files and return every place the pattern matches.
+@dataclass
+class Patch(ABC):
+    name: str
+    required: bool = field(default=True, kw_only=True)
+    status: PatchState | None = field(default=None, init=False)
+    reason: str | None = field(default=None, init=False)
 
-    By default, each result covers the whole match. Set *group* to a capture
-    number to record only that part instead - useful when the pattern needs
-    surrounding context to match but only its inner part should be edited.
-    """
-    return [
-        Match(path, m.start(group), m.end(group), m.group(group))
-        for path in paths
-        for m in pattern.finditer(path.read_text(encoding="utf-8"))
-    ]
+    @abstractmethod
+    def _changes(self) -> list[Change]:
+        """Inspect all targets without writing; raise NotApplicable on a mismatch."""
 
-
-def _attr_re(name: str, value: str, value_prefix: str = "") -> str:
-    """Build the regex that matches an attribute written as ``name="value"``.
-
-    A *value_prefix* loosens the value side: passing ``[^"]*`` makes it match
-    any value that merely ends with the given text.
-    """
-    return rf'{re.escape(name)}="{value_prefix}{re.escape(value)}"'
-
-
-def _open_tag_re(
-    tag: str,
-    attrs: dict[str, str] | None,
-    attrs_endswith: dict[str, str] | None = None,
-) -> str:
-    """Build the regex that matches an opening tag.
-
-    Each attribute filter becomes a lookahead, so the tag matches no matter
-    what order its attributes happen to appear in.
-    """
-    lookaheads = "".join(
-        rf"(?=[^>]*\s{_attr_re(k, v, prefix)})"
-        for constraints, prefix in ((attrs, ""), (attrs_endswith, '[^"]*'))
-        for k, v in (constraints or {}).items()
-    )
-    if not lookaheads:
-        return rf"<{re.escape(tag)}(?:\s[^>]*)?>"
-    return rf"<{re.escape(tag)}{lookaheads}\s[^>]*>"
-
-
-def find_element(
-    paths: Iterable[Path],
-    tag: str,
-    attrs: dict[str, str] | None = None,
-    attrs_endswith: dict[str, str] | None = None,
-) -> list[Match]:
-    """Find opening tags, keeping the whole tag as the match.
-
-    A tag is kept only if its attributes pass the given filters: *attrs* must
-    match a value exactly, *attrs_endswith* only needs the value to end with
-    the given text. The suffix form is handy for class names that carry a
-    package prefix - ``{"android:name": ".BlueIcon"}`` matches regardless of
-    which package the class sits in.
-    """
-    pattern = re.compile(_open_tag_re(tag, attrs, attrs_endswith))
-    return find_in_files(paths, pattern)
-
-
-def find_element_text(
-    paths: Iterable[Path],
-    tag: str,
-    attrs: dict[str, str] | None = None,
-    attrs_endswith: dict[str, str] | None = None,
-) -> list[Match]:
-    """Find the text sitting between an opening and closing tag.
-
-    The match covers only that inner text, never the surrounding tags, so a
-    replacement changes the content and leaves the markup intact. Tags are
-    selected by the same attribute filters used to find a tag by its name.
-    """
-    pattern = re.compile(
-        rf"{_open_tag_re(tag, attrs, attrs_endswith)}(.*?)</{re.escape(tag)}>",
-        re.DOTALL,
-    )
-    return find_in_files(paths, pattern, group=1)
-
-
-def find_attribute(
-    paths: Iterable[Path],
-    tag: str,
-    attr: str,
-    attrs: dict[str, str] | None = None,
-    attrs_endswith: dict[str, str] | None = None,
-) -> list[Match]:
-    """Find one attribute's value inside the matching tags.
-
-    The match covers only the value, without the surrounding quotes, so a
-    replacement changes that value and leaves the rest of the tag alone.
-    """
-    attr_re = re.compile(rf'{re.escape(attr)}="([^"]*)"')
-    return [
-        Match(e.path, e.start + m.start(1), e.start + m.end(1), m.group(1))
-        for e in find_element(paths, tag, attrs, attrs_endswith)
-        if (m := attr_re.search(e.text))
-    ]
-
-
-def find_smali_files(work_dir: Path, glob: str) -> list[Path]:
-    """Find every smali file matching the glob.
-
-    A decompiled APK that uses multidex splits its classes across several
-    folders (``smali``, ``smali_classes2``, and so on), and the wanted class
-    may sit in any of them, so all of those folders are searched.
-    """
-    return [
-        match
-        for smali_dir in sorted(work_dir.glob("smali*"))
-        for match in smali_dir.glob(glob)
-    ]
-
-
-def find_in_smali(work_dir: Path, glob: str, pattern: str) -> list[Match]:
-    """Search every smali file matching the glob for the given pattern."""
-    return find_in_files(find_smali_files(work_dir, glob), re.compile(pattern))
-
-
-def verify_smali_contains(work_dir: Path, glob: str, pattern: str, desc: str) -> bool:
-    """Confirm a symbol is still present in the decompiled code.
-
-    A guard for edits that point at an existing symbol: if a newer upstream
-    release renamed or removed it, the build can stop right here with a clear
-    message instead of producing an app that crashes only once installed.
-    """
-    if find_in_smali(work_dir, glob, pattern):
-        log_ok(f"{desc} - present")
-        return True
-    log_warn(f"{desc} - missing (upstream may have renamed)")
-    return False
-
-
-def verify_xml_contains(
-    paths: Iterable[Path], tag: str, pattern: str, desc: str
-) -> bool:
-    """Confirm the wanted text is present inside a matching XML tag.
-
-    A guard for edits that target a tag which is always there: such an edit
-    can't tell a real change from a no-op when a newer upstream release renames
-    the value it meant to replace, so the build can stop right here instead of
-    publishing a half-patched APK.
-    """
-    if any(re.search(pattern, e.text) for e in find_element(list(paths), tag)):
-        log_ok(f"{desc} - present")
-        return True
-    log_warn(f"{desc} - missing (upstream may have renamed it)")
-    return False
-
-
-def apply_patches(
-    matches: list[Match], transform: Callable[[str], str], desc: str
-) -> bool:
-    """Run the transform on every match and save the files whose text changed.
-
-    Returns True when the search found at least one place to act on, even if
-    the transform left every one of them unchanged - that happens when the
-    files are already in the wanted state, so running again is harmless.
-
-    Returns False when the search found nothing at all. That means the thing
-    being looked for is no longer in the files, so the patch has gone stale.
-    """
-    if not matches:
-        log_warn(f"{desc} - not matched")
-        return False
-
-    by_path: dict[Path, list[Match]] = defaultdict(list)
-    for m in matches:
-        by_path[m.path].append(m)
-
-    any_changed = False
-    for path, file_matches in by_path.items():
-        # Splice back-to-front so earlier offsets stay valid; non-overlap
-        # makes this safe.
-        file_matches.sort(key=lambda fm: fm.start, reverse=True)
-        assert all(b.end <= a.start for a, b in pairwise(file_matches)), (
-            f"overlapping matches in {path}"
+    def check(self) -> PatchState:
+        try:
+            changes = self._changes()
+        except NotApplicable:
+            return PatchState.UNAVAILABLE
+        return (
+            PatchState.PENDING
+            if any(c.before != c.after for c in changes)
+            else PatchState.APPLIED
         )
-        original = content = path.read_text(encoding="utf-8")
-        for m in file_matches:
-            new = transform(m.text)
-            if new != m.text:
-                content = content[: m.start] + new + content[m.end :]
-                log_change(desc, m.text, new)
-        if content != original:
-            path.write_text(content, encoding="utf-8")
-            any_changed = True
 
-    if not any_changed:
-        log_ok(f"{desc} - already applied")
-    return True
+    def apply(self) -> None:
+        self.status = None
+        self.reason = None
+        try:
+            changes = self._changes()
+        except NotApplicable as exc:
+            self.reason = str(exc)
+            if self.required:
+                self.status = PatchState.FAILED
+                raise NotApplicable(f"{self.name}: {exc}") from exc
+            print(f"  ⚠️ {self.name}: skipped (optional; {exc})")
+            self.status = PatchState.SKIPPED
+            return
+        except Exception as exc:
+            self.status = PatchState.FAILED
+            self.reason = str(exc)
+            raise
+
+        try:
+            for change in changes:
+                if change.path.read_bytes() != change.before:
+                    raise RuntimeError(
+                        f"{self.name}: file changed during inspection: {change.path}"
+                    )
+            changed = [c for c in changes if c.before != c.after]
+            # ponytail: no multi-file rollback; I/O errors abort the disposable APK build.
+            for change in changed:
+                change.path.write_bytes(change.after)
+            for change in changes:
+                if change.path.read_bytes() != change.after:
+                    raise RuntimeError(
+                        f"{self.name}: saved content verification failed: {change.path}"
+                    )
+        except Exception as exc:
+            self.status = PatchState.FAILED
+            self.reason = str(exc)
+            raise
+        self.status = PatchState.APPLIED
+        message = f"{len(changed)} file(s) changed" if changed else "already applied"
+        print(f"  ✅ {self.name}: {message}")
 
 
-def patch_smali(
-    work_dir: Path, glob: str, pattern: str, replacement: str, desc: str
-) -> bool:
-    """Replace every match of the pattern with the replacement text, across
-    the smali files selected by the glob."""
-    return apply_patches(
-        find_in_smali(work_dir, glob, pattern), lambda _: replacement, desc
+def _text_change(
+    path: Path,
+    before: bytes,
+    pattern: re.Pattern[str],
+    transform: Callable[[str], str],
+) -> Change | None:
+    """Replace one named 'value' capture; keep every surrounding byte intact."""
+    text = before.decode("utf-8")
+    matches = list(pattern.finditer(text))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise NotApplicable(f"expected one target in {path}, found {len(matches)}")
+    match = matches[0]
+    new_value = transform(match.group("value"))
+    if transform(new_value) != new_value:
+        raise ValueError(f"{path}: transform is not idempotent")
+    after = text[: match.start("value")] + new_value + text[match.end("value") :]
+    after_matches = list(pattern.finditer(after))
+    if len(after_matches) != 1 or after_matches[0].group("value") != new_value:
+        raise ValueError(f"{path}: replacement must preserve its selector")
+    return Change(path, before, after.encode("utf-8"))
+
+
+@dataclass
+class XmlStringPatch(Patch):
+    """Transform literal text, encoding it for Android and XML at the boundary."""
+
+    res_dir: Path
+    key: str
+    replacement: str | Callable[[str], str]
+
+    def _changes(self) -> list[Change]:
+        pattern = re.compile(
+            rf'<string(?=\s)(?![^>]*?/\s*>)(?=[^>]*\sname="{re.escape(self.key)}")[^>]*>'
+            r"(?P<value>.*?)</string>",
+            re.DOTALL,
+        )
+
+        def transform(value: str) -> str:
+            if "<" in value:
+                raise NotApplicable("only plain-text string resources are supported")
+            text = android_string_unescape(
+                ET.fromstring(f"<string>{value}</string>").text or ""
+            )
+            replacement = (
+                self.replacement
+                if isinstance(self.replacement, str)
+                else self.replacement(text)
+            )
+            return (
+                value
+                if replacement == text
+                else escape(android_string_escape(replacement))
+            )
+
+        changes = []
+        for path in sorted(self.res_dir.glob("values*/strings.xml")):
+            before = path.read_bytes()
+            try:
+                root = ET.fromstring(before)
+            except ET.ParseError as exc:
+                raise ValueError(f"{path}: invalid XML") from exc
+            targets = [
+                node
+                for node in root
+                if node.tag == "string" and node.get("name") == self.key
+            ]
+            if not targets:
+                continue
+            if len(targets) != 1 or len(targets[0]):
+                raise NotApplicable(f"ambiguous or mixed-content string in {path}")
+            change = _text_change(path, before, pattern, transform)
+            if change is None:
+                raise NotApplicable(f"unsupported string layout in {path}")
+            try:
+                ET.fromstring(change.after)
+            except ET.ParseError as exc:
+                raise ValueError(f"{path}: replacement produced invalid XML") from exc
+            changes.append(change)
+        if not changes:
+            raise NotApplicable(f"string resource {self.key!r} not found")
+        return changes
+
+
+@dataclass
+class SmaliRegexPatch(Patch):
+    work_dir: Path
+    glob: str
+    pattern: str
+    replacement: str
+    requires: tuple[str, ...] = ()
+    requirements_glob: str | None = None
+
+    def _changes(self) -> list[Change]:
+        pattern = re.compile(self.pattern)
+        requirements = [re.compile(p) for p in self.requires]
+
+        def requirements_present(texts: list[str]) -> bool:
+            return bool(texts) and all(
+                any(p.search(text) for text in texts) for p in requirements
+            )
+
+        if "value" not in pattern.groupindex:
+            raise ValueError(f"{self.name}: pattern needs a named 'value' capture")
+        paths = sorted(self.work_dir.glob(f"smali*/{self.glob}"))
+        if not paths:
+            raise NotApplicable(f"smali file not found: {self.glob}")
+        if self.requirements_glob:
+            requirement_paths = sorted(
+                self.work_dir.glob(f"smali*/{self.requirements_glob}")
+            )
+            requirement_texts = [
+                path.read_text(encoding="utf-8") for path in requirement_paths
+            ]
+            if not requirements_present(requirement_texts):
+                raise NotApplicable("required symbol or context missing")
+        changes = []
+        for path in paths:
+            before = path.read_bytes()
+            text = before.decode("utf-8")
+            if not self.requirements_glob and not requirements_present([text]):
+                raise NotApplicable(f"required symbol or context missing in {path}")
+            change = _text_change(path, before, pattern, lambda _: self.replacement)
+            if change is None:
+                raise NotApplicable(f"smali target not found in {path}")
+            changes.append(change)
+        return changes
+
+
+@dataclass
+class SmaliLiteralPatch(Patch):
+    work_dir: Path
+    glob: str
+    replacements: dict[str, str]
+
+    def _changes(self) -> list[Change]:
+        paths = sorted(self.work_dir.glob(f"smali*/{self.glob}"))
+        if not paths:
+            raise NotApplicable(f"smali file not found: {self.glob}")
+        changes = []
+        after_texts = []
+        for path in paths:
+            before = path.read_bytes()
+            after = before.decode("utf-8")
+            for old, new in self.replacements.items():
+                after = after.replace(old, new)
+            after_texts.append(after)
+            changes.append(Change(path, before, after.encode("utf-8")))
+        if not all(
+            any(replacement in text for text in after_texts)
+            for replacement in set(self.replacements.values())
+        ):
+            raise NotApplicable("resource references not found")
+        return changes
+
+
+@dataclass
+class ResourcePatch(Patch):
+    destination: Path
+    source: Path
+
+    def _changes(self) -> list[Change]:
+        replacement = self.source.read_bytes()  # Missing bundled files are fatal.
+        if not self.destination.exists():
+            raise NotApplicable(f"resource not found: {self.destination}")
+        return [Change(self.destination, self.destination.read_bytes(), replacement)]
+
+
+def smali_escape(value: str) -> str:
+    return value.translate(
+        str.maketrans({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"})
     )
 
 
-def replace_resource_file(dst: Path, src: Path, desc: str) -> bool:
-    """Overwrite a decompiled resource file with a bundled replacement."""
-    if not dst.exists():
-        log_warn(f"{desc} - target missing (upstream may have renamed/moved it)")
-        return False
-    if dst.read_bytes() == src.read_bytes():
-        log_ok(f"{desc} - already applied")
-        return True
-    shutil.copyfile(src, dst)
-    log_ok(f"{desc} - replaced")
-    return True
+def android_string_escape(value: str) -> str:
+    """Escape characters interpreted specially by Android string resources."""
+    escapes = {"\\": "\\\\", '"': '\\"', "'": "\\'", "@": "\\@", "?": "\\?"}
+    if value != " ".join(value.split()):
+        escapes.update({c: f"\\u{ord(c):04x}" for c in value if c.isspace()})
+    return value.translate(str.maketrans(escapes))
 
 
-def patch_xml_string(res_dir: Path, name: str, transform: Callable[[str], str]) -> bool:
-    """Transform the text of a named string resource in every locale.
-
-    A localized app keeps one ``strings.xml`` per language, so the named entry
-    is edited in all of them at once.
-    """
-    return apply_patches(
-        find_element_text(
-            sorted(res_dir.glob("values*/strings.xml")),
-            "string",
-            {"name": name},
+def android_string_unescape(value: str) -> str:
+    """Decode Android escapes and quote delimiters before transforming text."""
+    return re.sub(
+        r'\\(?:u([0-9a-fA-F]{4})|(.))|"',
+        lambda m: (
+            chr(int(m[1], 16))
+            if m[1]
+            else {"n": "\n", "r": "\r", "t": "\t"}.get(m[2], m[2] or "")
         ),
-        transform,
-        name,
-    )
-
-
-def patch_application_attrs(
-    manifest_path: Path, pattern: str, replacement: str, desc: str
-) -> bool:
-    """Run a search-and-replace limited to the opening ``<application>`` tag.
-
-    Only the attributes on that tag itself are touched; the activities,
-    services and other child elements inside it are left alone. The
-    replacement may refer back to captured groups from the pattern.
-    """
-    return apply_patches(
-        find_element([manifest_path], "application"),
-        lambda t: re.sub(pattern, replacement, t),
-        desc,
-    )
-
-
-def patch_activity_alias_enabled(manifest_path: Path, suffix: str, value: bool) -> bool:
-    """Enable or disable the activity-alias whose name ends with the suffix."""
-    return apply_patches(
-        find_attribute(
-            [manifest_path],
-            "activity-alias",
-            "android:enabled",
-            attrs_endswith={"android:name": f".{suffix}"},
-        ),
-        lambda _: str(value).lower(),
-        suffix,
+        value,
     )
