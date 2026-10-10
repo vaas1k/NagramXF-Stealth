@@ -1,6 +1,7 @@
-"""Small, validated patches that preserve unrelated XML and smali formatting."""
+"""Small, validated patches that preserve unrelated APK content."""
 
 import re
+import struct
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -8,6 +9,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from xml.sax.saxutils import escape
+
+from tl_serialization import BinaryReader, BinaryWriter, TLObject
 
 
 class NotApplicable(Exception):
@@ -118,14 +121,20 @@ def _text_change(
 
 
 @dataclass
-class XmlStringPatch(Patch):
-    """Transform literal text, encoding it for Android and XML at the boundary."""
+class StringResourcePatch(Patch):
+    """Transform a named string across XML and binary localization resources."""
 
     res_dir: Path
     key: str
     replacement: str | Callable[[str], str]
 
     def _changes(self) -> list[Change]:
+        changes = self._xml_changes() + self._binary_changes()
+        if not changes:
+            raise NotApplicable(f"string resource {self.key!r} not found")
+        return changes
+
+    def _xml_changes(self) -> list[Change]:
         pattern = re.compile(
             rf'<string(?=\s)(?![^>]*?/\s*>)(?=[^>]*\sname="{re.escape(self.key)}")[^>]*>'
             r"(?P<value>.*?)</string>",
@@ -173,9 +182,76 @@ class XmlStringPatch(Patch):
             except ET.ParseError as exc:
                 raise ValueError(f"{path}: replacement produced invalid XML") from exc
             changes.append(change)
-        if not changes:
-            raise NotApplicable(f"string resource {self.key!r} not found")
         return changes
+
+    def _binary_changes(self) -> list[Change]:
+        key_hash = self._java_string_hash()
+        replacement = self.replacement
+        transform = replacement if callable(replacement) else lambda _: replacement
+        changes = []
+        for path in sorted((self.res_dir.parent / "assets").glob("localization_*.bin")):
+            change = self._localization_change(path, key_hash, transform)
+            if change is not None:
+                changes.append(change)
+        return changes
+
+    def _java_string_hash(self) -> int:
+        """Return the key's Java String.hashCode() as an unsigned 32-bit value."""
+        key_hash = 0
+        for (unit,) in struct.iter_unpack(">H", self.key.encode("utf-16-be")):
+            key_hash = (31 * key_hash + unit) & 0xFFFFFFFF
+        return key_hash
+
+    @staticmethod
+    def _find_localization_entry(
+        path: Path, data: bytes, key_hash: int
+    ) -> tuple[int, int, str] | None:
+        """Validate the entire asset and return the matching (start, end, text)."""
+        reader = BinaryReader(data)
+        previous_hash = -1
+        target = None
+        try:
+            count = reader.read_int(signed=False)
+            for _ in range(count):
+                name_hash = reader.read_int(signed=False)
+                if name_hash <= previous_hash:
+                    raise ValueError(f"{path}: duplicate or unsorted localization hash")
+                previous_hash = name_hash
+                start = reader.position
+                raw = reader.tgread_bytes()
+                # Upstream emits canonical TL strings: check length encoding and padding.
+                if data[start : reader.position] != TLObject.serialize_bytes(raw):
+                    raise ValueError(f"{path}: invalid localization string encoding")
+                text = raw.decode("utf-8")
+                if name_hash == key_hash:
+                    target = start, reader.position, text
+        except (struct.error, BufferError) as exc:
+            raise ValueError(f"{path}: truncated localization data") from exc
+        if reader.position != len(data):
+            raise ValueError(f"{path}: trailing localization data")
+        return target
+
+    def _localization_change(
+        self, path: Path, key_hash: int, transform: Callable[[str], str]
+    ) -> Change | None:
+        """Replace only the TL string selected by its resource name hash."""
+        before = path.read_bytes()
+        target = self._find_localization_entry(path, before, key_hash)
+        if target is None:
+            return None
+
+        start, end, text = target
+        value = transform(text)
+        if transform(value) != value:
+            raise ValueError(f"{path}: transform is not idempotent")
+        with BinaryWriter() as writer:
+            writer.write(before[:start])
+            try:
+                writer.write_string(value)
+            except ValueError as exc:
+                raise ValueError(f"{path}: {exc}") from exc
+            writer.write(before[end:])
+            return Change(path, before, writer.getvalue())
 
 
 @dataclass

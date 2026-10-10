@@ -14,7 +14,7 @@ from patch_utils import (
     ResourcePatch,
     SmaliLiteralPatch,
     SmaliRegexPatch,
-    XmlStringPatch,
+    StringResourcePatch,
     smali_escape,
 )
 
@@ -45,14 +45,14 @@ def patch_app_name(work_dir: Path, app_name: str) -> list[Patch]:
     strip_branding = _branding_transform(app_name)
     smali_name = smali_escape(app_name)
     patches: list[Patch] = [
-        XmlStringPatch("NagramX string", res, "NagramX", app_name),
-        XmlStringPatch("AppName string", res, "AppName", app_name),
-        XmlStringPatch("Nagram string", res, "Nagram", app_name, required=False),
-        XmlStringPatch("NekoX string", res, "NekoX", app_name, required=False),
-        XmlStringPatch(
+        StringResourcePatch("NagramX string", res, "NagramX", app_name),
+        StringResourcePatch("AppName string", res, "AppName", app_name),
+        StringResourcePatch("Nagram string", res, "Nagram", app_name, required=False),
+        StringResourcePatch("NekoX string", res, "NekoX", app_name, required=False),
+        StringResourcePatch(
             "CustomTitleHint", res, "CustomTitleHint", strip_branding, required=False
         ),
-        XmlStringPatch(
+        StringResourcePatch(
             "NekoSettings", res, "NekoSettings", strip_branding, required=False
         ),
         SmaliRegexPatch(
