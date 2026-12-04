@@ -14,6 +14,10 @@ inputs:
     description: "App display name passed to scripts/patch_apk.py."
     required: false
     default: "Telegram"
+  package-id:
+    description: "Optional replacement Android package ID passed to scripts/patch_apk.py."
+    required: false
+    default: ""
   tag:
     description: "Release tag to create."
     required: true
@@ -55,7 +59,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        APKTOOL_VER="3.0.2"
+        APKTOOL_VER="3.0.3"
         curl -fSL -o apktool.jar \
           "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VER}/apktool_${APKTOOL_VER}.jar"
 
@@ -68,6 +72,7 @@ runs:
       env:
         APK_DIR: ${{ inputs.apk-dir }}
         APP_NAME: ${{ inputs.app-name }}
+        PACKAGE_ID: ${{ inputs.package-id }}
       run: |
         set -euo pipefail
         mkdir -p output /tmp/diffs
@@ -77,6 +82,10 @@ runs:
           echo "::error::No APK found in '$APK_DIR'"
           exit 1
         fi
+        patch_args=()
+        if [ -n "$PACKAGE_ID" ]; then
+          patch_args+=(--package-id "$PACKAGE_ID")
+        fi
         for apk in "${apks[@]}"; do
           base=$(basename "$apk")
           echo "🔧 Processing: $base"
@@ -84,11 +93,11 @@ runs:
           # GitHub turns "(1253)" in a release asset name into ".1253."; pre-clean the parens
           stem=$(sed -E 's/\(([^)]*)\)/-\1/g' <<<"${base%.apk}")
 
-          java -jar apktool.jar d "$apk" -o work -f
+          java -Xmx4g -jar apktool.jar d "$apk" -o work -f
           cp -r work work-orig
-          python3 scripts/patch_apk.py work "$APP_NAME"
+          python3 scripts/patch_apk.py work "$APP_NAME" "${patch_args[@]}"
           diff -ru work-orig work > "/tmp/diffs/${base}.diff" || true
-          java -jar apktool.jar b work -o "output/${stem}-stealth.apk"
+          java -Xmx4g -jar apktool.jar b work -o "output/${stem}-stealth.apk"
           rm -rf work work-orig
         done
 

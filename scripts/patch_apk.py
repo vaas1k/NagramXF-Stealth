@@ -19,6 +19,7 @@ from patch_utils import (
 )
 
 _OVERLAY_DIR = Path(__file__).parent / "overlay"
+_PACKAGE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
 
 
 def _apply(patches: list[Patch]) -> list[Patch]:
@@ -127,10 +128,46 @@ def patch_overlay(work_dir: Path) -> list[Patch]:
     return _apply(patches)
 
 
+def patch_package_id(work_dir: Path, new_package: str) -> None:
+    print("📦 Package ID")
+    if not _PACKAGE_RE.fullmatch(new_package):
+        raise ValueError(f"Invalid Android package ID: {new_package}")
+    manifest_path = work_dir / "AndroidManifest.xml"
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    match = re.search(r'package="([^"]+)"', manifest_text)
+    if not match:
+        raise NotApplicable("AndroidManifest.xml missing package attribute")
+    old_package = match.group(1)
+    if old_package == new_package:
+        print(f"  ✅ Package ID: already {new_package}")
+        return
+    if 'android:name=".' in manifest_text:
+        raise NotApplicable("AndroidManifest.xml contains relative android:name entries")
+
+    targets = [manifest_path]
+    res_xml_dir = work_dir / "res" / "xml"
+    if res_xml_dir.is_dir():
+        targets.extend(sorted(res_xml_dir.rglob("*.xml")))
+    for smali_dir in sorted(work_dir.glob("smali*")):
+        if smali_dir.is_dir():
+            targets.extend(sorted(smali_dir.rglob("*.smali")))
+
+    updated = 0
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        if old_package in text:
+            path.write_text(text.replace(old_package, new_package), encoding="utf-8")
+            updated += 1
+    print(f"  ✅ Package ID ({old_package} -> {new_package}): {updated} file(s) changed")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work_dir", type=Path, help="apktool output directory")
     parser.add_argument("app_name", help="replacement app name")
+    parser.add_argument(
+        "--package-id", default="", help="optional replacement Android package ID"
+    )
     args = parser.parse_args()
     if not (args.work_dir / "apktool.yml").is_file():
         parser.error(
@@ -143,11 +180,15 @@ def main() -> None:
         parser.error(
             "app_name must be nonempty and contain no control or invalid XML characters"
         )
+    if args.package_id and not _PACKAGE_RE.fullmatch(args.package_id):
+        parser.error(f"invalid --package-id: {args.package_id}")
     try:
         patches = patch_app_name(args.work_dir, args.app_name)
         patches += patch_dns_resolver_label(args.work_dir)
         patches += patch_icon_previews(args.work_dir)
         patches += patch_overlay(args.work_dir)
+        if args.package_id:
+            patch_package_id(args.work_dir, args.package_id)
     except NotApplicable as exc:
         sys.exit(f"❌ Required patch unavailable: {exc}")
     skipped = [patch for patch in patches if patch.status is PatchState.SKIPPED]

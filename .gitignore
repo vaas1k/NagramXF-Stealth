@@ -1,0 +1,15 @@
+.keystore/
+*.keystore
+*.jks
+.env
+dist/
+work/
+work-orig/
+upstream/
+input/
+output/
+.cache/
+.build_tmp.*/
+__pycache__/
+*.pyc
+.DS_Store

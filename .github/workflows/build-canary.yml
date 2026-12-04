@@ -1,16 +1,13 @@
-name: Build NagramXF-Stealth (staging/test)
+name: Build NagramXF-Stealth (canary)
 
-# Patches the author's *test* builds and publishes them as GitHub Pre-releases.
-#
-# Staging builds never reach GitHub Releases — they exist only as CI artifacts
-# (plus a Telegram post). We pull the untouched APKs straight from the most-recent
-# successful staging.yml run on the dev branch that still has live artifacts.
+# Patches NagramXF's automated canary builds (full + lite) and publishes them
+# as GitHub Pre-releases.
 
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Force a specific upstream staging run id (empty = latest dev run)"
+        description: "Force a specific upstream canary run id (empty = latest canary run)"
         required: false
         default: ""
   schedule:
@@ -28,11 +25,11 @@ concurrency:
 
 env:
   UPSTREAM_REPO: "Keeperorowner/NagramXF"
-  UPSTREAM_WORKFLOW: "staging.yml"
-  UPSTREAM_BRANCH: "dev"
+  UPSTREAM_WORKFLOW: "canary.yml"
+  UPSTREAM_BRANCH: "canary"
   UPSTREAM_APK_PREFIX: "NagramXF"
   APP_NAME: "Telegram"
-  GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
+  PACKAGE_ID: "fork.vaas1k.nagramx"
 
 jobs:
   resolve:
@@ -46,9 +43,10 @@ jobs:
       run_url: ${{ steps.resolve.outputs.run_url }}
       commit_message: ${{ steps.resolve.outputs.commit_message }}
     steps:
-      - name: Resolve upstream staging run
+      - name: Resolve upstream canary run
         id: resolve
         env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
           INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
         run: |
           set -euo pipefail
@@ -91,17 +89,16 @@ jobs:
             echo 'COMMIT_EOF'
           } >> "$GITHUB_OUTPUT"
 
-          echo "🏷️ Upstream run: $RUN_ID ($SHORT_SHA)"
+          echo "🏷️ Upstream canary run: $RUN_ID ($SHORT_SHA)"
 
       - name: Check existing release
         id: check
         if: github.event_name != 'workflow_dispatch'
         env:
+          GH_TOKEN: ${{ github.token }}
           SHORT_SHA: ${{ steps.resolve.outputs.short_sha }}
         run: |
           set -euo pipefail
-          # The tag ends with "-<short_sha>", so a cheap tag scan tells us whether
-          # this commit was already published — no artifact download on cron no-ops.
           if gh release list --repo "${{ github.repository }}" --limit 100 \
                --json tagName --jq '.[].tagName' | grep -qE -- "-${SHORT_SHA}([-]|\$)"; then
             echo "⏭️ Commit $SHORT_SHA already released, skipping."
@@ -117,13 +114,21 @@ jobs:
       - name: Checkout this repo
         uses: actions/checkout@v6
 
-      - name: Download upstream staging artifacts
+      - name: Download upstream canary artifacts
         env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || github.token }}
+          HAS_UPSTREAM_TOKEN: ${{ secrets.UPSTREAM_TOKEN != '' }}
           RUN_ID: ${{ needs.resolve.outputs.run_id }}
         run: |
           set -euo pipefail
-          echo "📥 Downloading artifacts from $UPSTREAM_REPO run $RUN_ID"
-          gh run download "$RUN_ID" --repo "$UPSTREAM_REPO" --dir upstream
+          echo "📥 Downloading canary artifacts from $UPSTREAM_REPO run $RUN_ID"
+          if ! err=$(gh run download "$RUN_ID" --repo "$UPSTREAM_REPO" --dir upstream 2>&1); then
+            echo "$err" >&2
+            if [ "$HAS_UPSTREAM_TOKEN" != "true" ] && grep -qiE '403|forbidden|not accessible' <<<"$err"; then
+              echo "::error::Downloading cross-repo GitHub Actions artifacts requires a read-only PAT in secret UPSTREAM_TOKEN."
+            fi
+            exit 1
+          fi
           ls -R upstream
 
       - name: Stage APK(s)
@@ -142,19 +147,40 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           apks=(input/*.apk)
-          base=$(basename "${apks[0]}")
-          [[ $base =~ ^${UPSTREAM_APK_PREFIX}-v([^-()]+)-([0-9a-f]{7})\(([0-9]+)\)-.+\.apk$ ]] || {
-            echo "::error::Unexpected upstream APK name: $base"
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::error::No APK found in input/"
             exit 1
-          }
+          fi
 
-          VERSION_NAME="${BASH_REMATCH[1]}"                          # 12.9.0
-          HASH="${BASH_REMATCH[2]}"                                  # 80c6040
-          VERSION_CODE="${BASH_REMATCH[3]}"                          # 1255
-          [ "$HASH" = "$SHORT_SHA" ] || { echo "::error::APK hash does not match upstream run"; exit 1; }
+          VERSION_NAME=""
+          VERSION_CODE=""
+          for apk in "${apks[@]}"; do
+            base=$(basename "$apk")
+            [[ $base =~ ^${UPSTREAM_APK_PREFIX}-v([^-()]+)-([0-9a-f]{7})\(([0-9]+)\)-(full|lite)\.apk$ ]] || {
+              echo "::error::Unexpected upstream canary APK name: $base"
+              exit 1
+            }
 
-          TAG="${VERSION_NAME}.${VERSION_CODE}-${HASH}"              # 12.9.0.1255-80c6040
-          TITLE="${VERSION_NAME}.${VERSION_CODE}-${HASH}"            # 12.9.0.1255-80c6040
+            apk_ver="${BASH_REMATCH[1]}"
+            apk_hash="${BASH_REMATCH[2]}"
+            apk_code="${BASH_REMATCH[3]}"
+
+            [ "$apk_hash" = "$SHORT_SHA" ] || {
+              echo "::error::$base: hash $apk_hash does not match upstream run $SHORT_SHA"
+              exit 1
+            }
+
+            if [ -z "$VERSION_NAME" ]; then
+              VERSION_NAME="$apk_ver"
+              VERSION_CODE="$apk_code"
+            elif [ "$VERSION_NAME" != "$apk_ver" ] || [ "$VERSION_CODE" != "$apk_code" ]; then
+              echo "::error::$base: metadata mismatch ($apk_ver/$apk_code vs $VERSION_NAME/$VERSION_CODE)"
+              exit 1
+            fi
+          done
+
+          TAG="${VERSION_NAME}.${VERSION_CODE}-${SHORT_SHA}"
+          TITLE="$TAG"
           PRERELEASE=true
 
           {
@@ -174,7 +200,7 @@ jobs:
           set -euo pipefail
           {
             echo "- Build: [Action run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
-            echo "- Upstream: [Staging run](${UPSTREAM_RUN_URL}) · [Commit ${SHORT_SHA}](${COMMIT_URL})"
+            echo "- Upstream: [Canary run](${UPSTREAM_RUN_URL}) · [Commit ${SHORT_SHA}](${COMMIT_URL})"
             if [ -n "$COMMIT_MESSAGE" ]; then
               printf '\n---\n\n## Commit message\n\n~~~\n%s\n~~~\n' "$COMMIT_MESSAGE"
             fi
@@ -185,6 +211,7 @@ jobs:
         with:
           apk-dir: input
           app-name: ${{ env.APP_NAME }}
+          package-id: ${{ env.PACKAGE_ID }}
           tag: ${{ steps.meta.outputs.tag }}
           title: ${{ steps.meta.outputs.title }}
           notes-file: /tmp/release-notes.md

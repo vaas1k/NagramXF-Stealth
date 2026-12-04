@@ -23,6 +23,7 @@ concurrency:
 env:
   UPSTREAM_REPO: "Keeperorowner/NagramXF"
   APP_NAME: "Telegram"
+  PACKAGE_ID: "fork.vaas1k.nagramx"
 
 jobs:
   resolve:
@@ -119,6 +120,7 @@ jobs:
         with:
           apk-dir: input
           app-name: ${{ env.APP_NAME }}
+          package-id: ${{ env.PACKAGE_ID }}
           tag: ${{ needs.resolve.outputs.release_tag }}
           title: ${{ steps.notes.outputs.title }}
           notes-file: /tmp/release-notes.md
