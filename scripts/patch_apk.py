@@ -278,6 +278,35 @@ def patch_telegram_api(work_dir: Path, app_id: int, app_hash: str) -> None:
         bv_files[0].write_text(bv_new, encoding="utf-8")
         changed += 1
 
+    nx_files = sorted(work_dir.glob("smali*/tw/nekomimi/nekogram/NekoXConfig.smali"))
+    if len(nx_files) > 1:
+        raise NotApplicable(f"expected at most 1 NekoXConfig.smali, found {len(nx_files)}")
+    if len(nx_files) == 1:
+        nx_text = nx_files[0].read_text(encoding="utf-8")
+        nx_new, n_nx_id = re.subn(
+            r"(\.method public static currentAppId\(\)I.*?)"
+            r"const(?:/(?:4|16|high16))? (v\d+), 0x[0-9a-fA-F]+(\s*\n\s*return \2\b)"
+            r"(.*?\n\.end method)",
+            rf"\g<1>const \2, {hex_id}\3\4",
+            nx_text,
+            flags=re.DOTALL,
+        )
+        nx_new, n_nx_hash = re.subn(
+            r"(\.method public static currentAppHash\(\)Ljava/lang/String;.*?)"
+            r'const-string (v\d+), "[^"]+"(\s*\n\s*return-object \2\b)'
+            r"(.*?\n\.end method)",
+            rf'\g<1>const-string \2, "{app_hash}"\3\4',
+            nx_new,
+            flags=re.DOTALL,
+        )
+        if n_nx_id != 1 or n_nx_hash != 1:
+            raise NotApplicable(
+                f"unexpected NekoXConfig.smali layout (id={n_nx_id}, hash={n_nx_hash})"
+            )
+        if nx_new != nx_text:
+            nx_files[0].write_text(nx_new, encoding="utf-8")
+            changed += 1
+
     msg = f"{changed} file(s) changed" if changed else "already applied"
     print(f"  ✅ Telegram API credentials: {msg}")
 
