@@ -74,12 +74,16 @@ jobs:
         run: |
           echo "sdk.dir=${ANDROID_HOME}" >> src/local.properties
 
-      - name: Prepare signing keystore
+      - name: Prepare signing keystore & optional FCM config
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
           echo "$KEYSTORE_BASE64" | base64 -d > src/TMessagesProj/release.keystore
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > src/TMessagesProj/google-services.json
+          fi
 
       - name: Modify Gradle JVM Args
         run: |
@@ -99,15 +103,19 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
           ALIAS_NAME: release
           ALIAS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
         run: |
           set -euo pipefail
           export COMMIT_ID=$(git rev-parse --short=7 HEAD)
           export BUILD_TIMESTAMP=$(date +%s)
           ./gradlew :TMessagesProj:assembleNormalStaging
 
-      - name: Clean up signing keystore
+      - name: Clean up signing keystore & FCM config
         if: always()
-        run: rm -f src/TMessagesProj/release.keystore
+        run: |
+          rm -f src/TMessagesProj/release.keystore
+          git -C src checkout -- TMessagesProj/google-services.json 2>/dev/null || true
 
       - name: Upload raw APK artifact
         uses: actions/upload-artifact@v4

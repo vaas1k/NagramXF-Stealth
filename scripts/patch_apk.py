@@ -161,6 +161,68 @@ def patch_package_id(work_dir: Path, new_package: str) -> None:
     print(f"  ✅ Package ID ({old_package} -> {new_package}): {updated} file(s) changed")
 
 
+def patch_choreographer_bg_idle(work_dir: Path) -> None:
+    print("🔋 Choreographer background idle")
+    matches = sorted(
+        work_dir.glob("smali*/org/telegram/messenger/utils/Choreographer60FpsContent.smali")
+    )
+    if not matches:
+        print("  ⚠️ Choreographer background idle: skipped (class not present)")
+        return
+    if len(matches) != 1:
+        raise NotApplicable(
+            f"expected 1 Choreographer60FpsContent.smali, found {len(matches)}"
+        )
+
+    smali_path = matches[0]
+    text = smali_path.read_text(encoding="utf-8")
+    method_re = re.compile(
+        r"(?P<header>\.method public doFrame\(J\)V\s*\n\s*\.locals (?P<locals>\d+)\n)"
+        r"(?P<body>.*?)"
+        r"(?P<footer>\n\.end method)",
+        re.DOTALL,
+    )
+    match = method_re.search(text)
+    if not match:
+        raise NotApplicable("doFrame(J)V not found in Choreographer60FpsContent.smali")
+    if int(match.group("locals")) < 4:
+        raise NotApplicable(f"doFrame(J)V .locals too small: {match.group('locals')}")
+
+    body = match.group("body")
+    if "ApplicationLoader;->mainInterfacePaused:Z" in body:
+        print("  ✅ Choreographer background idle: already applied")
+        return
+    if (
+        "mLastVsyncNs:J" not in body
+        or "mChoreographer:Landroid/view/Choreographer;" not in body
+    ):
+        raise NotApplicable("unexpected doFrame(J)V body layout")
+
+    guard = (
+        "\n"
+        "    sget-boolean v0, Lorg/telegram/messenger/ApplicationLoader;->mainInterfacePaused:Z\n"
+        "\n"
+        "    if-eqz v0, :cond_bg_active\n"
+        "\n"
+        "    const-wide/16 v0, 0x0\n"
+        "\n"
+        "    iput-wide v0, p0, Lorg/telegram/messenger/utils/Choreographer60FpsContent;->mLastVsyncNs:J\n"
+        "\n"
+        "    iget-object v0, p0, Lorg/telegram/messenger/utils/Choreographer60FpsContent;->mChoreographer:Landroid/view/Choreographer;\n"
+        "\n"
+        "    const-wide/16 v2, 0x1f4\n"
+        "\n"
+        "    invoke-virtual {v0, p0, v2, v3}, Landroid/view/Choreographer;->postFrameCallbackDelayed(Landroid/view/Choreographer$FrameCallback;J)V\n"
+        "\n"
+        "    return-void\n"
+        "\n"
+        "    :cond_bg_active\n"
+    )
+    updated = text[: match.end("header")] + guard + text[match.end("header") :]
+    smali_path.write_text(updated, encoding="utf-8")
+    print("  ✅ Choreographer background idle: 1 file(s) changed")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work_dir", type=Path, help="apktool output directory")
@@ -187,6 +249,7 @@ def main() -> None:
         patches += patch_dns_resolver_label(args.work_dir)
         patches += patch_icon_previews(args.work_dir)
         patches += patch_overlay(args.work_dir)
+        patch_choreographer_bg_idle(args.work_dir)
         if args.package_id:
             patch_package_id(args.work_dir, args.package_id)
     except NotApplicable as exc:
