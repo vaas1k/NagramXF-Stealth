@@ -87,10 +87,27 @@ WORK_TMP="$(mktemp -d "$ROOT_DIR/.build_tmp.XXXXXX")"
 cleanup() { rm -rf "$WORK_TMP"; }
 trap cleanup EXIT
 
+if [ -f "$ROOT_DIR/.keystore/telegram_api.env" ] && { [ -z "${TELEGRAM_APP_ID:-}" ] || [ -z "${TELEGRAM_APP_HASH:-}" ]; }; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      TELEGRAM_APP_ID) : "${TELEGRAM_APP_ID:=$v}" ;;
+      TELEGRAM_APP_HASH) : "${TELEGRAM_APP_HASH:=$v}" ;;
+    esac
+  done < "$ROOT_DIR/.keystore/telegram_api.env"
+fi
+GOOGLE_SERVICES_JSON="${GOOGLE_SERVICES_JSON:-$ROOT_DIR/.keystore/google-services.json}"
+
 mkdir -p "$WORK_TMP/out" "$ROOT_DIR/dist" "$APKTOOL_FRAMEWORK_DIR"
 patch_args=()
 if [ -n "$PACKAGE_ID" ]; then
   patch_args+=(--package-id "$PACKAGE_ID")
+fi
+cred_args=()
+if [ -n "${TELEGRAM_APP_ID:-}" ] && [ -n "${TELEGRAM_APP_HASH:-}" ]; then
+  cred_args+=(--app-id "$TELEGRAM_APP_ID" --app-hash "$TELEGRAM_APP_HASH")
+fi
+if [ -f "$GOOGLE_SERVICES_JSON" ]; then
+  cred_args+=(--google-services "$GOOGLE_SERVICES_JSON")
 fi
 
 for apk in "${APKS[@]}"; do
@@ -105,6 +122,9 @@ for apk in "${APKS[@]}"; do
   cp -R "$work_dir" "$orig_dir"
   python3 "$ROOT_DIR/scripts/patch_apk.py" "$work_dir" "$APP_NAME" "${patch_args[@]}"
   diff -ru "$orig_dir" "$work_dir" > "$ROOT_DIR/dist/${stem}-stealth.diff" || true
+  if [ ${#cred_args[@]} -gt 0 ]; then
+    python3 "$ROOT_DIR/scripts/patch_apk.py" "$work_dir" "$APP_NAME" --credentials-only "${cred_args[@]}"
+  fi
   _JAVA_OPTIONS="-Xmx4g" apktool b -p "$APKTOOL_FRAMEWORK_DIR" "$work_dir" -o "$WORK_TMP/out/${stem}-stealth.apk"
   rm -rf "$work_dir" "$orig_dir"
 done

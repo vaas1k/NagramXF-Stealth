@@ -121,6 +121,9 @@ jobs:
           apk-dir: input
           app-name: ${{ env.APP_NAME }}
           package-id: ${{ env.PACKAGE_ID }}
+          telegram-app-id: ${{ secrets.TELEGRAM_APP_ID }}
+          telegram-app-hash: ${{ secrets.TELEGRAM_APP_HASH }}
+          google-services-json-base64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           tag: ${{ needs.resolve.outputs.release_tag }}
           title: ${{ steps.notes.outputs.title }}
           notes-file: /tmp/release-notes.md

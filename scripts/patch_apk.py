@@ -2,6 +2,7 @@
 """Patch a decompiled NagramXF APK to look like stock Telegram."""
 
 import argparse
+import json
 import re
 import sys
 from collections.abc import Callable
@@ -20,6 +21,7 @@ from patch_utils import (
 
 _OVERLAY_DIR = Path(__file__).parent / "overlay"
 _PACKAGE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+_APP_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
 def _apply(patches: list[Patch]) -> list[Patch]:
@@ -223,12 +225,102 @@ def patch_choreographer_bg_idle(work_dir: Path) -> None:
     print("  ✅ Choreographer background idle: 1 file(s) changed")
 
 
+def patch_telegram_api(work_dir: Path, app_id: int, app_hash: str) -> None:
+    print("🔑 Telegram API credentials")
+    if app_id <= 0:
+        raise ValueError("app_id must be positive")
+    if not _APP_HASH_RE.fullmatch(app_hash):
+        raise ValueError("app_hash must be a 32-character hex string")
+    app_hash = app_hash.lower()
+    hex_id = f"0x{app_id:x}"
+
+    bc_files = sorted(work_dir.glob("smali*/org/telegram/messenger/BuildConfig.smali"))
+    bv_files = sorted(work_dir.glob("smali*/org/telegram/messenger/BuildVars.smali"))
+    if len(bc_files) != 1 or len(bv_files) != 1:
+        raise NotApplicable(
+            f"expected 1 BuildConfig.smali and 1 BuildVars.smali, found {len(bc_files)} and {len(bv_files)}"
+        )
+
+    changed = 0
+    bc_text = bc_files[0].read_text(encoding="utf-8")
+    bc_new, n_id = re.subn(
+        r"(\.field public static final APP_ID:I = )0x[0-9a-fA-F]+",
+        rf"\g<1>{hex_id}",
+        bc_text,
+    )
+    bc_new, n_hash = re.subn(
+        r'(\.field public static final APP_HASH:Ljava/lang/String; = ")[^"]+(")',
+        rf"\g<1>{app_hash}\g<2>",
+        bc_new,
+    )
+    if n_id != 1 or n_hash != 1:
+        raise NotApplicable(f"unexpected BuildConfig.smali layout (id={n_id}, hash={n_hash})")
+    if bc_new != bc_text:
+        bc_files[0].write_text(bc_new, encoding="utf-8")
+        changed += 1
+
+    bv_text = bv_files[0].read_text(encoding="utf-8")
+    bv_new, n_bv_id = re.subn(
+        r"const(?:/(?:4|16|high16))? (v\d+), 0x[0-9a-fA-F]+(\s*(?:\n\s*\.line \d+)?\s*\n\s*sput \1, Lorg/telegram/messenger/BuildVars;->APP_ID:I)",
+        rf"const \1, {hex_id}\2",
+        bv_text,
+    )
+    bv_new, n_bv_hash = re.subn(
+        r'const-string (v\d+), "[^"]+"(\s*(?:\n\s*\.line \d+)?\s*\n\s*sput-object \1, Lorg/telegram/messenger/BuildVars;->APP_HASH:Ljava/lang/String;)',
+        rf'const-string \1, "{app_hash}"\2',
+        bv_new,
+    )
+    if n_bv_id < 1 or n_bv_hash < 1:
+        raise NotApplicable(
+            f"unexpected BuildVars.smali layout (id={n_bv_id}, hash={n_bv_hash})"
+        )
+    if bv_new != bv_text:
+        bv_files[0].write_text(bv_new, encoding="utf-8")
+        changed += 1
+
+    msg = f"{changed} file(s) changed" if changed else "already applied"
+    print(f"  ✅ Telegram API credentials: {msg}")
+
+
+def patch_google_services(work_dir: Path, gs_path: Path) -> list[Patch]:
+    print("🔔 Firebase (google-services.json)")
+    data = json.loads(gs_path.read_text(encoding="utf-8"))
+    project_info = data["project_info"]
+    client = data["client"][0]
+    mapping = {
+        "gcm_defaultSenderId": project_info["project_number"],
+        "project_id": project_info["project_id"],
+        "google_storage_bucket": project_info["storage_bucket"],
+        "google_app_id": client["client_info"]["mobilesdk_app_id"],
+        "google_api_key": client["api_key"][0]["current_key"],
+        "google_crash_reporting_api_key": client["api_key"][0]["current_key"],
+    }
+    res = work_dir / "res"
+    patches: list[Patch] = [
+        StringResourcePatch(key, res, key, value) for key, value in mapping.items()
+    ]
+    return _apply(patches)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work_dir", type=Path, help="apktool output directory")
     parser.add_argument("app_name", help="replacement app name")
     parser.add_argument(
         "--package-id", default="", help="optional replacement Android package ID"
+    )
+    parser.add_argument("--app-id", default="", help="optional Telegram APP_ID")
+    parser.add_argument("--app-hash", default="", help="optional Telegram APP_HASH")
+    parser.add_argument(
+        "--google-services",
+        type=Path,
+        default=None,
+        help="optional path to google-services.json",
+    )
+    parser.add_argument(
+        "--credentials-only",
+        action="store_true",
+        help="apply only --app-id/--app-hash/--google-services patches",
     )
     args = parser.parse_args()
     if not (args.work_dir / "apktool.yml").is_file():
@@ -244,14 +336,33 @@ def main() -> None:
         )
     if args.package_id and not _PACKAGE_RE.fullmatch(args.package_id):
         parser.error(f"invalid --package-id: {args.package_id}")
+    if bool(args.app_id) != bool(args.app_hash):
+        parser.error("--app-id and --app-hash must be provided together")
+    if args.app_id:
+        try:
+            app_id_val = int(args.app_id)
+        except ValueError:
+            parser.error(f"invalid --app-id: {args.app_id}")
+        if app_id_val <= 0:
+            parser.error("--app-id must be positive")
+        if not _APP_HASH_RE.fullmatch(args.app_hash):
+            parser.error("--app-hash must be a 32-character hex string")
+    if args.google_services is not None and not args.google_services.is_file():
+        parser.error(f"google-services file not found: {args.google_services}")
     try:
-        patches = patch_app_name(args.work_dir, args.app_name)
-        patches += patch_dns_resolver_label(args.work_dir)
-        patches += patch_icon_previews(args.work_dir)
-        patches += patch_overlay(args.work_dir)
-        patch_choreographer_bg_idle(args.work_dir)
-        if args.package_id:
-            patch_package_id(args.work_dir, args.package_id)
+        patches: list[Patch] = []
+        if not args.credentials_only:
+            patches += patch_app_name(args.work_dir, args.app_name)
+            patches += patch_dns_resolver_label(args.work_dir)
+            patches += patch_icon_previews(args.work_dir)
+            patches += patch_overlay(args.work_dir)
+            patch_choreographer_bg_idle(args.work_dir)
+            if args.package_id:
+                patch_package_id(args.work_dir, args.package_id)
+        if args.app_id:
+            patch_telegram_api(args.work_dir, int(args.app_id), args.app_hash)
+        if args.google_services is not None:
+            patches += patch_google_services(args.work_dir, args.google_services)
     except NotApplicable as exc:
         sys.exit(f"❌ Required patch unavailable: {exc}")
     skipped = [patch for patch in patches if patch.status is PatchState.SKIPPED]

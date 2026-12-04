@@ -18,6 +18,18 @@ inputs:
     description: "Optional replacement Android package ID passed to scripts/patch_apk.py."
     required: false
     default: ""
+  telegram-app-id:
+    description: "Optional Telegram APP_ID injected after diff generation."
+    required: false
+    default: ""
+  telegram-app-hash:
+    description: "Optional Telegram APP_HASH injected after diff generation."
+    required: false
+    default: ""
+  google-services-json-base64:
+    description: "Optional base64-encoded google-services.json injected after diff generation."
+    required: false
+    default: ""
   tag:
     description: "Release tag to create."
     required: true
@@ -73,9 +85,13 @@ runs:
         APK_DIR: ${{ inputs.apk-dir }}
         APP_NAME: ${{ inputs.app-name }}
         PACKAGE_ID: ${{ inputs.package-id }}
+        TELEGRAM_APP_ID: ${{ inputs.telegram-app-id }}
+        TELEGRAM_APP_HASH: ${{ inputs.telegram-app-hash }}
+        GOOGLE_SERVICES_JSON_BASE64: ${{ inputs.google-services-json-base64 }}
       run: |
         set -euo pipefail
         mkdir -p output /tmp/diffs
+        trap 'rm -f /tmp/google-services.json' EXIT
         shopt -s nullglob
         apks=("$APK_DIR"/*.apk)
         if [ ${#apks[@]} -eq 0 ]; then
@@ -85,6 +101,14 @@ runs:
         patch_args=()
         if [ -n "$PACKAGE_ID" ]; then
           patch_args+=(--package-id "$PACKAGE_ID")
+        fi
+        cred_args=()
+        if [ -n "$TELEGRAM_APP_ID" ] && [ -n "$TELEGRAM_APP_HASH" ]; then
+          cred_args+=(--app-id "$TELEGRAM_APP_ID" --app-hash "$TELEGRAM_APP_HASH")
+        fi
+        if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > /tmp/google-services.json
+          cred_args+=(--google-services /tmp/google-services.json)
         fi
         for apk in "${apks[@]}"; do
           base=$(basename "$apk")
@@ -97,6 +121,9 @@ runs:
           cp -r work work-orig
           python3 scripts/patch_apk.py work "$APP_NAME" "${patch_args[@]}"
           diff -ru work-orig work > "/tmp/diffs/${base}.diff" || true
+          if [ ${#cred_args[@]} -gt 0 ]; then
+            python3 scripts/patch_apk.py work "$APP_NAME" --credentials-only "${cred_args[@]}"
+          fi
           java -Xmx4g -jar apktool.jar b work -o "output/${stem}-stealth.apk"
           rm -rf work work-orig
         done

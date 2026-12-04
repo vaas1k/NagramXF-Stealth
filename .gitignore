@@ -2,6 +2,8 @@
 *.keystore
 *.jks
 .env
+*firebase-adminsdk*.json
+google-services*.json
 dist/
 work/
 work-orig/
