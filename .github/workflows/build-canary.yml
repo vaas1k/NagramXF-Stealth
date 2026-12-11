@@ -1,6 +1,6 @@
 name: Build NagramXF-Stealth (canary)
 
-# Patches NagramXF's automated canary builds (full + lite) and publishes them
+# Patches NagramXF's automated canary builds (plugin + normal APKs) and publishes them
 # as GitHub Pre-releases.
 
 on:
@@ -156,7 +156,7 @@ jobs:
           VERSION_CODE=""
           for apk in "${apks[@]}"; do
             base=$(basename "$apk")
-            [[ $base =~ ^${UPSTREAM_APK_PREFIX}-v([^-()]+)-([0-9a-f]{7})\(([0-9]+)\)-(full|lite)\.apk$ ]] || {
+            [[ $base =~ ^${UPSTREAM_APK_PREFIX}-v([^-()]+)-([0-9a-f]{7})\(([0-9]+)\)-(full|lite|(normal|plugin)-[A-Za-z0-9_-]+)\.apk$ ]] || {
               echo "::error::Unexpected upstream canary APK name: $base"
               exit 1
             }
