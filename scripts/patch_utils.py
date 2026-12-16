@@ -332,10 +332,24 @@ class ResourcePatch(Patch):
     source: Path
 
     def _changes(self) -> list[Change]:
-        replacement = self.source.read_bytes()  # Missing bundled files are fatal.
-        if not self.destination.exists():
-            raise NotApplicable(f"resource not found: {self.destination}")
-        return [Change(self.destination, self.destination.read_bytes(), replacement)]
+        changes = [self._change(self.source, self.destination)]
+        # Apktool splits inline XML into $name__*.xml. Apply them together.
+        if self.source.suffix == ".xml":
+            for part in self.source.parent.glob(f"${self.source.stem}__*.xml"):
+                changes.append(self._change(part, self.destination.with_name(part.name)))
+        return changes
+
+    @staticmethod
+    def _change(source: Path, destination: Path) -> Change:
+        replacement = source.read_bytes()  # Missing bundled files are fatal.
+        if not destination.is_file():
+            raise NotApplicable(f"resource not found: {destination}")
+        before = destination.read_bytes()
+        # PNG signature and IHDR through width and height, excluding color format.
+        is_png = replacement.startswith(b"\x89PNG\r\n\x1a\n")
+        if is_png and before[:24] != replacement[:24]:
+            raise NotApplicable(f"PNG format or dimensions differ: {destination}")
+        return Change(destination, before, replacement)
 
 
 def smali_escape(value: str) -> str:

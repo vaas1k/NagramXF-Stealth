@@ -34,10 +34,13 @@ Blue, whose resources are also hardcoded by Contacts and other system surfaces.
 |     4 | `OVERLAY/drawable-{notification_density}/nagram_notification.png`  | `TG/drawable-{notification_density}/notification.png` | Density-specific Nagram notification choice                  |
 |     4 | `OVERLAY/drawable-{notification_density}/neko_notification.png`    | `TG/drawable-{notification_density}/notification.png` | Neko notification choice and `NotificationsService`          |
 |     1 | `OVERLAY/drawable-anydpi/nagramx_outline.xml`                      | `NX/drawable/send_plane_24.xml`                       | Settings entry in the default navigation drawer              |
+|     1 | `OVERLAY/drawable-v31/nxf_splash.xml`                              | `NX/drawable/tg_splash_320.xml`                       | Animated splash with references renamed to `$nxf_splash__*`  |
+|     4 | `OVERLAY/drawable-v31/$nxf_splash__{0,1,2,3}.xml`                  | `NX/drawable/$tg_splash_320__{0,1,2,3}.xml`           | 320 dp splash vector and three animators                     |
 
 ## Notes
 
 `{density}` expands to `mdpi`, `hdpi`, `xhdpi`, `xxhdpi`, and `xxxhdpi`.
+Launcher PNGs must match at 48, 72, 96, 144, and 192 px square, respectively.
 
 `{notification_density}` expands to `mdpi`, `hdpi`, `xhdpi`, and `xxhdpi`.
 
@@ -61,3 +64,13 @@ adding selector-specific composite artwork.
 `nagram_notification` and `neko_notification` are selectable alternatives, and
 `neko_notification` is also used by `NotificationsService`. All choices render
 Telegram without modifying smali.
+
+In build 1259, `ic_launcher_nxf_duet` is the Stable default and supplies Contacts
+and account icons in both builds. `ic_launcher_nxf_canary` is the Canary-only
+default. Both icons reuse the `ic_launcher_nagram_blue` PNGs at matching densities
+and its `mipmap-anydpi` XML for both `mipmap-anydpi` and `mipmap-anydpi-v33`.
+`patch_icon_previews()` covers `BRAND` and `DUET`.
+`drawable/nxf_notification.xml` (default) and `drawable/nxf_duet_mark.xml`
+(Sessions) reuse the 24 dp `OVERLAY/drawable-anydpi/nagram_notification.xml`.
+
+Missing APK targets are skipped with a warning. The splash requires all five files.

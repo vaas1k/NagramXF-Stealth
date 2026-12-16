@@ -5,7 +5,7 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from patch_utils import (
@@ -107,6 +107,9 @@ def patch_icon_previews(work_dir: Path) -> list[Patch]:
                 "R$color;->nagram_dark_blue_background:I": "R$drawable;->icon_background:I",
                 "R$drawable;->ic_launcher_nagram_blue_foreground:I": "R$mipmap;->icon_foreground:I",
                 "R$drawable;->ic_launcher_nagram_dark_blue_foreground:I": "R$mipmap;->icon_foreground:I",
+                "R$drawable;->nxf_azure_bg:I": "R$drawable;->icon_background:I",
+                "R$drawable;->nxf_canary_bg:I": "R$drawable;->icon_background:I",
+                "R$drawable;->nxf_duet_fg:I": "R$mipmap;->icon_foreground:I",
             },
             required=False,
         )
@@ -114,16 +117,26 @@ def patch_icon_previews(work_dir: Path) -> list[Patch]:
     return _apply(patches)
 
 
+def _overlay_targets(path: Path) -> Iterator[Path]:
+    yield path
+    if path.stem == "ic_launcher_nagram_blue":
+        for variant in ("duet", "canary"):
+            icon = path.with_stem(f"ic_launcher_nxf_{variant}")
+            yield icon
+            if path.suffix == ".xml":
+                yield Path("res/mipmap-anydpi-v33") / icon.name
+    elif path.name == "nagram_notification.xml":
+        yield Path("res/drawable/nxf_notification.xml")
+        yield Path("res/drawable/nxf_duet_mark.xml")
+
+
 def patch_overlay(work_dir: Path) -> list[Patch]:
     print("🖼️  Overlay resource replacements")
     patches: list[Patch] = [
-        ResourcePatch(
-            str(src.relative_to(_OVERLAY_DIR)),
-            work_dir / src.relative_to(_OVERLAY_DIR),
-            src,
-        )
+        ResourcePatch(str(path), work_dir / path, src, required=False)
         for src in sorted(_OVERLAY_DIR.rglob("*"))
-        if src.is_file()
+        if src.is_file() and not src.name.startswith("$")
+        for path in _overlay_targets(src.relative_to(_OVERLAY_DIR))
     ]
     if not patches:
         raise ValueError("bundled overlay directory is missing or empty")
