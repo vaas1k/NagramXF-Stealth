@@ -73,6 +73,7 @@ Repository secrets required for CI:
 - `KEYSTORE_BASE64` — base64-encoded `.keystore/release.keystore`
 - `KEYSTORE_PASSWORD` — keystore and `release` key password
 - `UPSTREAM_TOKEN` — read-only PAT (required by `build-canary.yml` to download GitHub Actions artifacts from `Keeperorowner/NagramXF`)
+- `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` — optional Telegram bot credentials for build status notifications (`✅` on release, `🚩` on failure)
 
 ## Security
 

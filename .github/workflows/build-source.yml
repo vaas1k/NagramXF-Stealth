@@ -207,3 +207,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  notify:
+    needs: [compile, patch]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Notify Telegram
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+          COMPILE_RESULT: ${{ needs.compile.result }}
+          PATCH_RESULT: ${{ needs.patch.result }}
+          SOURCE_REF: ${{ inputs.source_repo }}@${{ inputs.source_ref }} (${{ inputs.abi }})
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram secrets not configured, skipping notification"
+            exit 0
+          fi
+          if [ "$COMPILE_RESULT" = "success" ] && [ "$PATCH_RESULT" = "success" ]; then
+            TEXT="✅ ${WORKFLOW_NAME}: ${SOURCE_REF}"
+          else
+            if [ "$COMPILE_RESULT" != "success" ]; then
+              FAILED_STAGE="compile (${COMPILE_RESULT})"
+            else
+              FAILED_STAGE="patch (${PATCH_RESULT})"
+            fi
+            TEXT="🚩 ${WORKFLOW_NAME}: ${FAILED_STAGE} [${SOURCE_REF}]"
+          fi
+          TEXT="${TEXT}
+          Run: ${RUN_URL}"
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${TEXT}" \
+            --data-urlencode "disable_web_page_preview=true" > /dev/null

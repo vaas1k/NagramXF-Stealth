@@ -110,6 +110,8 @@ jobs:
     if: needs.resolve.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      release_tag: ${{ steps.publish.outputs.release-tag }}
     steps:
       - name: Checkout this repo
         uses: actions/checkout@v6
@@ -207,6 +209,7 @@ jobs:
           } > /tmp/release-notes.md
 
       - name: Patch, sign & publish pre-release
+        id: publish
         uses: ./.github/actions/patch-and-release
         with:
           apk-dir: input
@@ -222,3 +225,54 @@ jobs:
           keystore-base64: ${{ secrets.KEYSTORE_BASE64 }}
           keystore-password: ${{ secrets.KEYSTORE_PASSWORD }}
           github-token: ${{ github.token }}
+
+  notify:
+    needs: [resolve, build]
+    if: always() && (needs.resolve.result != 'success' || needs.build.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Notify Telegram
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          PUBLISHED_TAG: ${{ needs.build.outputs.release_tag }}
+          TARGET_TAG: ${{ needs.resolve.outputs.short_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram secrets not configured, skipping notification"
+            exit 0
+          fi
+          if [ "$RESOLVE_RESULT" = "success" ] && [ "$BUILD_RESULT" = "success" ]; then
+            TAG="${PUBLISHED_TAG:-$TARGET_TAG}"
+            TEXT="✅ ${WORKFLOW_NAME}: ${TAG}"
+            if [ -n "$PUBLISHED_TAG" ]; then
+              TEXT="${TEXT}
+          Релиз: ${REPO_URL}/releases/tag/${PUBLISHED_TAG}"
+            fi
+          else
+            if [ "$RESOLVE_RESULT" != "success" ]; then
+              STAGE="resolve (${RESOLVE_RESULT})"
+            else
+              STAGE="build (${BUILD_RESULT})"
+            fi
+            TEXT="🚩 ${WORKFLOW_NAME}: ${STAGE}"
+            if [ -n "$TARGET_TAG" ]; then
+              TEXT="${TEXT} [${TARGET_TAG}]"
+            fi
+          fi
+          TEXT="${TEXT}
+          Run: ${RUN_URL}"
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${TEXT}" \
+            --data-urlencode "disable_web_page_preview=true" > /dev/null
