@@ -9,7 +9,6 @@ on:
         default: ""
   schedule:
     - cron: "13 11 * * *"
-    - cron: "13 16 * * *"
 
 permissions:
   contents: write
