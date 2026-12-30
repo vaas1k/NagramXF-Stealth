@@ -8,7 +8,7 @@ on:
         required: false
         default: ""
   schedule:
-    - cron: "13 11 * * *"
+    - cron: "13 3 * * *"
 
 permissions:
   contents: write
@@ -136,7 +136,7 @@ jobs:
 
   notify:
     needs: [resolve, build]
-    if: always() && (needs.resolve.result != 'success' || needs.build.result != 'skipped')
+    if: always() && (needs.resolve.result == 'failure' || needs.build.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
